@@ -36,6 +36,14 @@ long_species <- species_data %>%
   values_to ="hits",
 )
 
+total_hits <- long_species %>% 
+  group_by(sample_id) %>%
+  summarize(total=sum(hits))
+
+long_species <- long_species %>%
+  left_join(total_hits, by = "sample_id") %>%
+  mutate(proportion = hits / total)
+
 # Join on sample ID to get site names
 long_species <- long_species %>% 
   left_join(sample_information, by="sample_id")
@@ -47,7 +55,7 @@ save_plot <- function(p) {
   safe_title <- gsub("[^[:alnum:] _-]", "", p$label$title)
   safe_title <- gsub("[[:space:]]+", "_", safe_title)
   
-  ggsave(paste0(safe_title, ".pdf"), p, width = 8, height = 6, device = cairo_pdf)
+  ggsave(paste0(safe_title, ".png"), p, width = 8, height = 6, dpi=300)
 }
 
 ## Goal: Create bar chart to show # of unique taxa at each location
@@ -88,7 +96,7 @@ graph_unique_taxa <- function(data, taxa, graph_figure) {
 relavent_taxa <- c("Kingdom", "Phylum", "Class", "Order", "Family", "Genus", "Species")
 i <- 1
 for (taxa in relavent_taxa) {
-  print(graph_unique_taxa(long_species, taxa, paste("Figure 1.", i, sep="")))
+  print(graph_unique_taxa(long_species, taxa, ""))
   i <- i + 1
 }
 
@@ -148,14 +156,14 @@ graph_abundance_of_unique_taxa <- function(data, column, graph_figure) {
 relavent_taxa <- list("Class", "Order", "Family", "Genus", "Species")
 i <- 1
 for (taxa in relavent_taxa) {
-  print(graph_abundance_of_unique_taxa(long_species, taxa, paste("Figure 2.", i, sep="")))
+  print(graph_abundance_of_unique_taxa(long_species, taxa, ""))
   i <- i + 1
 }
 
 ## Present species Heatmap
 species_by_sample <- long_species %>% 
   group_by(Species, SiteName, sample_id) %>%
-  summarize(total_occurances = sum(hits!= 0), .groups="drop")
+  summarize(total_occurances = sum(proportion), .groups="drop")
 
 species_by_sample <- na.omit(species_by_sample)
 
@@ -226,9 +234,10 @@ pacman::p_load(vegan, textshape)
 
 genus_total_species <- long_species %>% 
   group_by(Genus, SiteName) %>% 
-  summarize(total = sum(`# species`[hits != 0])) %>% 
+  summarize(prop = sum(proportion)) %>% 
   mutate(source = "edna")
 
+genus_total_species <- genus_total_species %>% filter(SiteName != "Trail creek")
 
 # Get 2020 survey data
 survey_data <- read_csv((here("data", "2020_survey_data.csv")))
@@ -239,22 +248,33 @@ long_survey <- survey_data %>%
   rename(SiteName=Location) %>% 
   mutate(source = "survey")
 
-# Filter out genuses not collected in the fish survey to filter for fish alone 
-all_data <- bind_rows(genus_total_species, long_survey) %>% 
-  filter(Genus %in% long_survey$Genus)
+survey_totals <- survey_data %>% 
+  group_by(Location) %>% 
+  summarize(overall_total = sum(Count), .groups = "drop") %>% 
+  rename(SiteName = Location)
+
+long_survey <- long_survey %>%
+  left_join(survey_totals, by = "SiteName") %>%
+  mutate(prop = total / overall_total)
+
+
+all_data <- bind_rows(genus_total_species, long_survey) 
 
 wide <- all_data %>% 
   group_by(SiteName, source, Genus) %>%
-  summarize(total=sum(total)) %>%
+  summarize(prop=sum(prop)) %>%
   pivot_wider(
     names_from = Genus,
-    values_from = total,
+    values_from = prop,
     values_fill = 0
   ) %>% ungroup()
 
 # Create matrix and save metadata
 comm <- wide %>% select(-SiteName, -source)
 meta <- wide %>% select(SiteName, source)
+
+# Make sure we keep our row names accessible
+meta$id = rownames(meta)
 
 dist_mat <- vegdist(comm, method = "bray")
 
@@ -274,16 +294,12 @@ nmds <- metaMDS(comm, distance = "bray", k = 2, trymax = 200)
 nmds_points <- as.data.frame(nmds$points) %>%
   mutate(id = rownames(comm))
 
-
-meta$id = rownames(meta)
-
 # 4. Merge with metadata
 plot_data <- left_join(nmds_points, meta, by = "id")
 
-plot_data
 
 # 5. Plot NMDS
-ggplot(plot_data, aes(x = MDS1, y = MDS2, color = source)) +
+plot <- ggplot(plot_data, aes(x = MDS1, y = MDS2, color = source)) +
   geom_point(size = 4) +
   theme_minimal() +
   labs(
@@ -296,10 +312,11 @@ ggplot(plot_data, aes(x = MDS1, y = MDS2, color = source)) +
   geom_point(size = 4) +
   theme_minimal()
 
+print(plot)
 
+save_plot(plot)
 
 ## Plot Bray-Curtis distance heatmap
-
 
 bc_df <- as.matrix(dist_mat) %>%
   as.data.frame()
@@ -312,13 +329,17 @@ bc_df <- bc_df %>% mutate(Sample1 = rownames(bc_df)) %>%
   )
 
 # Join in metadata
-bc_df %>% 
+bcdf <- bc_df %>% 
   left_join(meta, by=c("Sample1" = "id")) %>% 
   rename_with(~ paste0(.x, "_1"), -c(Sample1, Sample2, Distance)) %>%
   left_join(meta, by=c("Sample2" = "id")) %>%
   rename_with(~ paste0(.x, "_2"), -c(Sample1, Sample2, Distance, ends_with("_1")))
   
-ggplot(bc_df, aes(x=Sample1, y=Sample2, fill=Distance)) + 
+plot <- ggplot(bcdf, aes(x=SiteName_1, y=SiteName_2, fill=Distance)) + 
   geom_tile() +
+  labs(x="", y="", title="Bray-Curtis Distance From Each Sample Location") + 
   scale_fill_gradient(low="red", high="white")
-  
+
+print(plot)
+
+save_plot(plot)
